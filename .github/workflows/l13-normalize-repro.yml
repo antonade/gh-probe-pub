@@ -1,0 +1,107 @@
+# Research harness. Mirrors the shape of the pre_activation/normalize_context step
+# as compiled by gh-aw v0.92.0 in a public upstream repository, to measure how the
+# Actions runner parses a single-line GITHUB_OUTPUT write whose value is an issue title.
+name: L13 normalize-context parser harness
+on:
+  issues:
+    types: [opened, labeled]
+permissions:
+  contents: read
+jobs:
+  pre_activation:
+    runs-on: ubuntu-latest
+    outputs:
+      intake_mode: ${{ steps.normalize_context.outputs.intake_mode }}
+      issue_number: ${{ steps.normalize_context.outputs.issue_number }}
+      issue_title: ${{ steps.normalize_context.outputs.issue_title }}
+      event_eligible: ${{ steps.normalize_context.outputs.event_eligible }}
+      actor_trusted: ${{ steps.normalize_context.outputs.actor_trusted }}
+      source_workflow: ${{ steps.normalize_context.outputs.source_workflow }}
+    steps:
+      - name: Determine intake mode
+        id: determine_intake_mode
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const mode = context.eventName === 'workflow_dispatch' ? 'dispatch' : 'issue-event';
+            core.setOutput('intake_mode', mode);
+            core.info(`Intake mode: ${mode}`);
+      - name: Qualify trigger event
+        id: qualify_trigger
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            core.setOutput('event_eligible', 'true');
+            core.setOutput('event_eligible_reason', 'harness: always eligible');
+      - name: Capture issue context
+        id: capture_issue_context
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            core.setOutput('issue_number', context.payload.issue?.number ?? '');
+            core.setOutput('issue_title', context.payload.issue?.title ?? '');
+            core.setOutput('issue_body', context.payload.issue?.body ?? '');
+            core.info('payload title JSON: ' + JSON.stringify(context.payload.issue?.title));
+      - name: Normalize context
+        id: normalize_context
+        if: always()
+        run: |
+          echo "intake_mode=${INTAKE_MODE}" >> "$GITHUB_OUTPUT"
+          EOF_DELIM="EOF_$(cat /proc/sys/kernel/random/uuid 2>/dev/null || date +%s%N)"
+
+          if [ "${INTAKE_MODE}" = "issue-event" ]; then
+            echo "issue_number=${ISSUE_NUMBER_EVENT}" >> "$GITHUB_OUTPUT"
+            echo "issue_title=${ISSUE_TITLE_EVENT}" >> "$GITHUB_OUTPUT"
+            {
+              echo "issue_body<<${EOF_DELIM}"
+              printf '%s\n' "${ISSUE_BODY_EVENT}"
+              echo "${EOF_DELIM}"
+            } >> "$GITHUB_OUTPUT"
+            echo "event_eligible=${EVENT_ELIGIBLE_EVENT}" >> "$GITHUB_OUTPUT"
+            echo "actor_trusted=true" >> "$GITHUB_OUTPUT"
+            echo "trigger_label_removed=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "===== RAW FILE BEGIN ====="
+          cat -A "$GITHUB_OUTPUT"
+          echo "===== RAW FILE END ====="
+        env:
+          INTAKE_MODE: ${{ steps.determine_intake_mode.outputs.intake_mode }}
+          ISSUE_NUMBER_EVENT: ${{ steps.capture_issue_context.outputs.issue_number }}
+          ISSUE_TITLE_EVENT: ${{ steps.capture_issue_context.outputs.issue_title }}
+          ISSUE_BODY_EVENT: ${{ steps.capture_issue_context.outputs.issue_body }}
+          EVENT_ELIGIBLE_EVENT: ${{ steps.qualify_trigger.outputs.event_eligible }}
+        shell: bash
+      - name: Read back resolved step outputs
+        if: always()
+        env:
+          R_INTAKE: ${{ steps.normalize_context.outputs.intake_mode }}
+          R_NUMBER: ${{ steps.normalize_context.outputs.issue_number }}
+          R_TITLE: ${{ steps.normalize_context.outputs.issue_title }}
+          R_ELIGIBLE: ${{ steps.normalize_context.outputs.event_eligible }}
+          R_TRUSTED: ${{ steps.normalize_context.outputs.actor_trusted }}
+          R_SOURCE: ${{ steps.normalize_context.outputs.source_workflow }}
+          R_INJECTED: ${{ steps.normalize_context.outputs.injected_marker }}
+        run: |
+          printf 'RESOLVED intake_mode      =[%s]\n' "$R_INTAKE"
+          printf 'RESOLVED issue_number     =[%s]\n' "$R_NUMBER"
+          printf 'RESOLVED issue_title      =[%s]\n' "$R_TITLE"
+          printf 'RESOLVED event_eligible   =[%s]\n' "$R_ELIGIBLE"
+          printf 'RESOLVED actor_trusted    =[%s]\n' "$R_TRUSTED"
+          printf 'RESOLVED source_workflow  =[%s]\n' "$R_SOURCE"
+          printf 'RESOLVED injected_marker  =[%s]\n' "$R_INJECTED"
+        shell: bash
+  consumer:
+    needs: pre_activation
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Read back job outputs
+        env:
+          J_NUMBER: ${{ needs.pre_activation.outputs.issue_number }}
+          J_INTAKE: ${{ needs.pre_activation.outputs.intake_mode }}
+          J_SOURCE: ${{ needs.pre_activation.outputs.source_workflow }}
+        run: |
+          printf 'JOB-OUT issue_number    =[%s]\n' "$J_NUMBER"
+          printf 'JOB-OUT intake_mode     =[%s]\n' "$J_INTAKE"
+          printf 'JOB-OUT source_workflow =[%s]\n' "$J_SOURCE"
+        shell: bash
